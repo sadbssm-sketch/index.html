@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>رادار الطيران الذكي الحي - Live AR Radar</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Tajawal', sans-serif; overflow: hidden; }
+        #cameraView {
+            position: fixed; right: 0; bottom: 0;
+            min-width: 100%; min-height: 100%;
+            width: auto; height: auto; z-index: -100; object-fit: cover;
+        }
+    </style>
+</head>
+<body class="bg-black text-white min-h-screen relative">
+
+    <!-- فيديو الكاميرا -->
+    <video id="cameraView" autoplay playsinline muted></video>
+
+    <!-- الواجهة العائمة فوق الكاميرا -->
+    <div class="absolute inset-0 flex flex-col justify-between p-4 pointer-events-none">
+        
+        <!-- الهيدر -->
+        <header class="flex justify-between items-center bg-black/60 backdrop-blur-md p-3 rounded-xl w-full max-w-md mx-auto pointer-events-auto border border-green-500/30">
+            <div class="flex items-center gap-2">
+                <span class="w-3 h-3 bg-green-500 rounded-full animate-ping"></span>
+                <span class="text-green-400 font-bold tracking-wider">📡 رادار الطائرات الحي</span>
+            </div>
+            <div class="text-sm text-slate-300">الاتجاه: <span id="compassHeading" class="text-white font-bold">0°</span></div>
+        </header>
+
+        <!-- نافذة الرادار والشبكة العائمة -->
+        <div class="flex justify-center items-center my-auto relative">
+            <div class="border-2 border-dashed border-green-500/30 w-72 h-72 rounded-full flex justify-center items-center relative">
+                <div class="w-2 h-2 bg-green-400 rounded-full"></div>
+                
+                <!-- حاوية الطائرات الحية (ستظهر الطائرات الحقيقية هنا) -->
+                <div id="planesContainer" class="absolute inset-0 pointer-events-auto"></div>
+            </div>
+        </div>
+
+        <!-- الفوتر والتحكم -->
+        <footer class="w-full max-w-md mx-auto bg-black/70 backdrop-blur-md p-4 rounded-xl pointer-events-auto border border-slate-700/50 space-y-3">
+            <div class="text-xs text-slate-400 flex justify-between">
+                <span>الموقع: <span id="geoStatus" class="text-white">جاري تحديد موقعك...</span></span>
+                <span>الطائرات القريبة: <span id="planeCount" class="text-green-400 font-bold">0</span></span>
+            </div>
+            <button onclick="initRadar()" class="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-2.5 px-4 rounded-lg transition duration-200 shadow-lg cursor-pointer text-center">
+                🚀 تشغيل الرادار الحي والمستشعرات
+            </button>
+        </footer>
+    </div>
+
+    <script>
+        const video = document.getElementById('cameraView');
+        const compassText = document.getElementById('compassHeading');
+        const geoStatus = document.getElementById('geoStatus');
+        const planesContainer = document.getElementById('planesContainer');
+        const planeCountText = document.getElementById('planeCount');
+
+        let userLat = null;
+        let userLon = null;
+
+        async function initRadar() {
+            // 1. تشغيل الكاميرا
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { exact: "environment" } }, audio: false });
+                video.srcObject = stream;
+            } catch (err) {
+                try { const basicStream = await navigator.mediaDevices.getUserMedia({ video: true }); video.srcObject = basicStream; } 
+                catch (e) { alert("الكاميرا غير متاحة"); }
+            }
+
+            // 2. تشغيل الـ GPS وجلب الطائرات بناءً على الموقع
+            if (navigator.geolocation) {
+                navigator.geolocation.watchPosition((position) => {
+                    userLat = position.coords.latitude;
+                    userLon = position.coords.longitude;
+                    geoStatus.innerText = `N ${userLat.toFixed(2)}, E ${userLon.toFixed(2)}`;
+                    
+                    // جلب الطائرات الحية الحقيقية فور تحديد الموقع
+                    fetchLivePlanes(userLat, userLon);
+                }, (err) => { geoStatus.innerText = "الـ GPS مرفوض"; });
+            }
+
+            // 3. تفعيل البوصلة لحركة الشاشة
+            if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+                DeviceOrientationEvent.requestPermission().then(state => { if (state === 'granted') window.addEventListener('deviceorientation', handleOrientation); });
+            } else {
+                window.addEventListener('deviceorientation', handleOrientation);
+            }
+        }
+
+        // جلب الطائرات من الـ API المفتوح (OpenSky Network) في مربع جغرافي حول المستخدم
+        async function fetchLivePlanes(lat, lon) {
+            // تحديد مربع بحث بمقدار درجة واحدة حول المستخدم (تقريباً 100 كم)
+            const delta = 1.0; 
+            const lamin = lat - delta;
+            const lomin = lon - delta;
+            const lamax = lat + delta;
+            const lomax = lon + delta;
+
+            const url = `https://opensky-network.org/api/states/all?lamin=${lamin}&lomin=${lomin}&lamax=${lamax}&lomax=${lomax}`;
+
+            try {
+                const response = await fetch(url);
+                const data = await response.json();
+                
+                planesContainer.innerHTML = ''; // تصفية الرادار القديم
+                
+                if (data.states && data.states.length > 0) {
+                    planeCountText.innerText = data.states.length;
+                    
+                    data.states.slice(0, 3).forEach((plane, index) => {
+                        const callsign = plane[1] ? plane[1].trim() : "مجهول";
+                        const country = plane[2];
+                        const altitude = plane[7] ? Math.round(plane[7] * 3.281) + " قدم" : "غير معروف"; // تحويل لـ قدم
+                        
+                        // توزيع عشوائي ذكي داخل دائرة الرادار لمحاكاة الـ AR
+                        const topPos = 20 + (index * 25);
+                        const leftPos = 15 + (index * 30);
+
+                        planesContainer.innerHTML += `
+                            <div class="absolute bg-slate-900/90 text-green-400 text-[10px] p-2 rounded border border-green-500/40 shadow-xl transition-all duration-300" style="top: ${topPos}%; left: ${leftPos}%;">
+                                <div class="font-bold text-white text-xs">✈️ ${callsign}</div>
+                                <div>الارتفاع: ${altitude}</div>
+                                <div class="text-[9px] text-slate-400">${country}</div>
+                            </div>
+                        `;
+                    });
+                } else {
+                    planeCountText.innerText = "0";
+                    planesContainer.innerHTML = `<div class="text-center text-xs text-slate-500 mt-24">لا توجد طائرات قريبة حالياً</div>`;
+                }
+            } catch (error) {
+                console.error("خطأ في جلب بيانات الطائرات:", error);
+            }
+        }
+
+        function handleOrientation(event) {
+            let heading = event.webkitCompassHeading || Math.abs(event.alpha - 360);
+            compassText.innerText = Math.round(heading) + "°";
+            // تحريك خفيف للحاوية لتوحي بالتفاعل مع اتجاه الهاتف
+            planesContainer.style.transform = `rotate(${-heading / 10}deg)`;
+        }
+    </script>
+</body>
+</html>
